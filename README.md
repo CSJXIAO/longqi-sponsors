@@ -3,6 +3,8 @@
 有人在爱发电付款、留言里写了 VRChat 名字，名单就自己加上，地图每 5 分钟来读一次。
 跑在 GitHub 的服务器上，免费，不用开电脑，也不用重新上传地图。
 
+名单网址：https://csjxiao.github.io/longqi-sponsors/list.txt
+
 付款到进名单一般 10～30 分钟（GitHub 的定时会晚几分钟，网页也有几分钟缓存）。
 
 ## 第一次要做的
