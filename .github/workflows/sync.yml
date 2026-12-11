@@ -1,7 +1,7 @@
 name: 更新赞助名单
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "3-59/10 * * * *"      # 错开整点，那时候 GitHub 最挤
   push:
     branches: [main]
   workflow_dispatch:
