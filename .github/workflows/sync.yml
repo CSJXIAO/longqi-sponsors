@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      order:
+        description: 手动运行时空着。付款通知会填刚付款那笔订单的尾号，到点自动跑的填 auto
+        required: false
+        type: string
+        default: ""
 permissions:
   contents: write
   pages: write
@@ -26,6 +32,7 @@ jobs:
         env:
           AFDIAN_USER_ID: ${{ secrets.AFDIAN_USER_ID }}
           AFDIAN_TOKEN: ${{ secrets.AFDIAN_TOKEN }}
+          ORDER_TAIL: ${{ inputs.order }}
         run: python3 sync.py
       # Pages 还没打开的话，这里先放过去，等打开了下一次自己就好
       - name: 看看网页开了没有
