@@ -122,6 +122,8 @@ LABEL = re.compile(WHAT + r"\s*(?:是|为|叫|=|:|-|—)\s*|^\s*" + WHAT + r"\s+
 HALF = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}      # 全角字母和冒号，只在找“名字：”这种开头时当半角看
 END = re.compile(r"[\n\r，,。；;！!？?、|/]|\s+(?=(?:加油|谢谢|支持|感谢|辛苦|爱你|求|希望|喜欢|地图|来了|祝))")
 QUOTES = "「」『』“”\"'‘’《》<>【】[]@`*"
+# 留言写的是“补差价”“升级”“补 15 元”这种话，不是名字
+TOPUP = re.compile(r"(?:我?\s*(?:是|来|要|想)?\s*)(?:补\s*(?:差价?|档|齐|款|\d+)|升\s*[级档]|差价)(?:\s*(?:用|的|了|一下|升级|差价|赞助者?|支持者?|\d+|元|块钱?))*")
 
 
 def name_of(remark):
@@ -140,7 +142,7 @@ def name_of(remark):
     name = END.split(rest, 1)[0].strip().strip(QUOTES).strip() if rest else ""
     # VRChat 的显示名最多 15 个字，地图里的旧名字可能长一点
     name = plain(name)
-    if not name or len(name) > 24:
+    if not name or len(name) > 24 or TOPUP.fullmatch(name):
         return ""
     return name
 
@@ -180,55 +182,68 @@ def is_goods(o):
     return str(o.get("product_type") or "0").strip() not in ("", "0") or bool(o.get("sku_detail"))
 
 
-def kind_of(o, plans, light_plans, light_least):
-    """这个订单算不算赞助：不算 -> None；赞助者那档的方案 -> "full"；支持者那档的方案 -> "light"；自选金额 -> "free"。
-    带方案编号的订单，只有编号写在 config.json 的 plans / light_plans 里才算，别的方案（AE 工程文件等）一律不算，plans 空着也一样。
+def kind_of(o, plans, light_plans, light_least, upgrade_plans=()):
+    """这个订单算不算赞助：不算 -> None；赞助者那档的方案 -> "full"；支持者那档的方案 -> "light"；补差价那档 -> "up"；自选金额 -> "free"。
+    带方案编号的订单，只有编号写在 config.json 的 plans / light_plans / upgrade_plans 里才算，别的方案（AE 工程文件等）一律不算，plans 空着也一样。
     没有方案编号的是“自选金额”：不是卖东西的订单、金额够 light_min_amount 才算。"""
     if not is_paid(o):
         return None
     plan = str(o.get("plan_id") or "").strip()
     if plan:
-        return "full" if plan in plans else "light" if plan in light_plans else None
+        return "full" if plan in plans else "light" if plan in light_plans else "up" if plan in upgrade_plans else None
     if is_goods(o):
         return None
     return "free" if amount(o) >= light_least else None
 
 
-def grade(mine, least, light_least):
+def grade(mine, least, light_least, by_hand=()):
     """算数的订单 -> 谁是赞助者、谁是支持者。mine：[(订单, 种类)]，按订单号排好。
-    同一个爱发电账号（user_id）、同一个名字的订单金额加在一起：满 least 元是赞助者，满 light_least 元是支持者；
+    写同一个名字的订单金额加在一起（换了爱发电账号付也加）：满 least 元是赞助者，满 light_least 元是支持者；
     赞助者那档的方案订单直接算赞助者，支持者那档的方案订单直接算支持者，不看金额。
-    一个账号只写过一个名字的话，没写名字的订单也记在这个名字上；写过好几个名字的，各记各的，没写名字的订单看不出是谁。
-    返回 (full, light, unclear)：full 和 light 是 {名字: 是第几个订单让他到这一档的}，unclear 是看不出名字的订单尾号。"""
-    buyers = {}
+    没写名字的订单：这个账号只写过一个名字的话，记在那个名字上；写过好几个或者一个都没写过，看不出是谁。
+    补差价的订单（"up"）：写的名字以前付过，就加给它；对不上，而这个账号以前只给一个名字付过，就加给那个名字；
+    再对不上，就按写的名字自己算（15 元够支持者）。by_hand：手动加进 extra-light.txt 的支持者，补差价时当成已经付过 light_least 元。
+    返回 (full, light, unclear, odd)：full 和 light 是 {名字: 是第几个订单让他到这一档的}，
+    unclear 是看不出名字的订单尾号，odd 是名字对不上、加给了原来那个名字的补差价订单尾号。"""
+    rows, buyers = [], {}
     for i, (o, kind) in enumerate(mine):
         buyer = str(o.get("user_id") or o.get("user_private_id") or "") or "单:" + str(o.get("out_trade_no"))
-        buyers.setdefault(buyer, []).append((i, o, kind, name_of(o.get("remark"))))
-    full, light, lost = {}, {}, []
-    for rows in buyers.values():
-        known = {name for _, _, _, name in rows if name}
-        groups = {}
-        for i, o, kind, name in rows:
-            if not name:
-                if len(known) != 1:
-                    lost.append((i, str(o.get("out_trade_no"))[-6:]))
-                    continue
-                name = next(iter(known))
-            groups.setdefault(name, []).append((i, o, kind))
-        for name, orders in groups.items():
-            total, full_at, light_at = 0.0, None, None
-            for i, o, kind in orders:
-                total += amount(o)
-                if full_at is None and (kind == "full" or total >= least):
-                    full_at = i
-                if light_at is None and (kind == "light" or total >= light_least):
-                    light_at = i
-            if full_at is not None:
-                full[name] = min(full.get(name, full_at), full_at)       # 同一个名字两个人付的：取高的那档
-            elif light_at is not None:
-                light[name] = min(light.get(name, light_at), light_at)
-    light = {n: at for n, at in light.items() if n not in full}          # 两份里都有的名字只算赞助者
-    return full, light, [tail for _, tail in sorted(lost)]
+        name = name_of(o.get("remark"))
+        rows.append((i, o, kind, buyer, name))
+        if name:
+            seen = buyers.setdefault(buyer, {"all": set(), "paid": set()})
+            seen["all"].add(name)
+            if kind != "up":
+                seen["paid"].add(name)
+    paid = {name for _, _, kind, _, name in rows if name and kind != "up"}
+    groups, lost, odd = {}, [], []
+    for i, o, kind, buyer, name in rows:
+        mine_too = buyers.get(buyer, {"all": set(), "paid": set()})
+        if kind == "up" and name not in paid and name not in by_hand and len(mine_too["paid"]) == 1:
+            if name:
+                odd.append(str(o.get("out_trade_no"))[-6:])
+            name = next(iter(mine_too["paid"]))
+        if not name:
+            if len(mine_too["all"]) != 1:
+                lost.append(str(o.get("out_trade_no"))[-6:])
+                continue
+            name = next(iter(mine_too["all"]))
+        groups.setdefault(name, []).append((i, o, kind))
+    full, light = {}, {}
+    for name, orders in groups.items():
+        helped = name in by_hand and name not in paid and any(kind == "up" for _, _, kind in orders)
+        total, full_at, light_at = light_least if helped else 0.0, None, None
+        for i, o, kind in orders:
+            total += amount(o)
+            if full_at is None and (kind == "full" or total >= least):
+                full_at = i
+            if light_at is None and (kind == "light" or total >= light_least):
+                light_at = i
+        if full_at is not None:
+            full[name] = full_at
+        elif light_at is not None:
+            light[name] = light_at
+    return full, light, lost, odd
 
 
 def roster(full, light, hidden_rows, extra, extra_light, friend_rows):
@@ -316,20 +331,20 @@ def config():
             stop("config.json 里的 %s 要大于 0。本次保留旧名单。" % key)
         return value
 
-    plans, light_plans = ids("plans"), ids("light_plans")
+    plans, light_plans, upgrade_plans = ids("plans"), ids("light_plans"), ids("upgrade_plans")
     least, light_least = money("min_amount", 25.0), money("light_min_amount", 10.0)
-    if plans & light_plans:
-        stop("config.json 里同一个方案编号既在 plans 又在 light_plans，只能留一处。本次保留旧名单。")
+    if plans & light_plans or plans & upgrade_plans or light_plans & upgrade_plans:
+        stop("config.json 里同一个方案编号写在了两处（plans、light_plans、upgrade_plans），只能留一处。本次保留旧名单。")
     if light_least > least:
         stop("config.json 里 light_min_amount 不能比 min_amount 大。本次保留旧名单。")
-    return cfg, plans, light_plans, least, light_least
+    return cfg, plans, light_plans, upgrade_plans, least, light_least
 
 
 def main():
     if not USER or not TOKEN:
         print("::notice::还没填钥匙，先等着：仓库的 Settings > Secrets and variables > Actions 里加 AFDIAN_USER_ID 和 AFDIAN_TOKEN。")
         return
-    cfg, plans, light_plans, least, light_least = config()
+    cfg, plans, light_plans, upgrade_plans, least, light_least = config()
 
     orders, n = [], 1
     while True:
@@ -340,16 +355,17 @@ def main():
             break
         n += 1
 
-    kinds = [(o, kind_of(o, plans, light_plans, light_least)) for o in orders]
+    kinds = [(o, kind_of(o, plans, light_plans, light_least, upgrade_plans)) for o in orders]
     mine = sorted(((o, k) for o, k in kinds if k), key=lambda p: str(p[0].get("out_trade_no")))
-    full, light, unclear = grade(mine, least, light_least)
-    names, light_names, friends = roster(full, light, lines("hide.txt"), lines("extra.txt"), lines("extra-light.txt"), lines("friends.txt"))
+    by_hand = lines("extra-light.txt")
+    full, light, unclear, odd = grade(mine, least, light_least, set(by_hand))
+    names, light_names, friends = roster(full, light, lines("hide.txt"), lines("extra.txt"), by_hand, lines("friends.txt"))
 
     # 付过款、带方案编号、但编号没登记的订单：不算（可能是 AE 工程文件），只把编号告诉你，万一是赞助方案就去 config.json 里补上
     others = {}
     for o in orders:
         plan = str(o.get("plan_id") or "").strip()
-        if is_paid(o) and plan and plan not in plans and plan not in light_plans:
+        if is_paid(o) and plan and plan not in plans and plan not in light_plans and plan not in upgrade_plans:
             others[plan] = others.get(plan, 0) + 1
 
     old, old_text = published(OLD)
@@ -375,6 +391,8 @@ def main():
     say = ["订单 %d 个，算数的 %d 个，赞助者 %d 人，支持者 %d 人，朋友 %d 人%s。" % (len(orders), len(mine), len(names), len(light_names), len(friends), "，有变化" if changed else "，没变化")]
     if unclear:
         say.append("留言里看不出名字的订单 %d 个，尾号：%s。到爱发电看一眼是谁，把名字加进 extra.txt（赞助者）或 extra-light.txt（支持者）。" % (len(unclear), "、".join(unclear)))
+    if odd:
+        say.append("补差价的订单里，名字和以前写的对不上的 %d 个，已经加给这个账号以前写的那个名字，尾号：%s。要是他改了名字，把新名字加进 extra.txt。" % (len(odd), "、".join(odd)))
     if not plans and not light_plans:
         say.append("config.json 里的 plans 和 light_plans 还是空的：带方案编号的订单一律不算，只算“自选金额”的订单。要让赞助方案的订单进名单，把方案编号填进去（README 里有怎么找）。")
     if others:

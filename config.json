@@ -1,6 +1,7 @@
 {
   "plans": ["fa88ca74f56d11f191c152540083324c"],
   "light_plans": ["bcaf7da6feaa11f1b77252540083324c"],
+  "upgrade_plans": ["a1e1e2d6ffb111f1bae3525400c8052f"],
   "min_amount": 25,
   "light_min_amount": 10,
   "allow_shrink": false
