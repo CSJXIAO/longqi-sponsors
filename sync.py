@@ -6,6 +6,8 @@ import hashlib, json, os, re, sys, time, unicodedata, urllib.error, urllib.reque
 
 API = os.environ.get("AFDIAN_API", "https://afdian.com/api/open/query-order")
 USER, TOKEN = os.environ.get("AFDIAN_USER_ID", "").strip(), os.environ.get("AFDIAN_TOKEN", "").strip()
+JUST_PAID = re.sub(r"\D", "", os.environ.get("ORDER_TAIL", ""))[-6:]      # 付款通知叫醒的：刚付款那笔订单的尾号
+AUTO = os.environ.get("GITHUB_EVENT_NAME") == "schedule" or os.environ.get("ORDER_TAIL", "").strip() == "auto"      # 到点自己跑的，没人在等
 
 
 def site(file="list.txt"):
@@ -31,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def stop(why):
     """停住，网上那份旧名单原样留着。定时跑的时候一天最多报两次错，免得 GitHub 每 10 分钟发一封邮件"""
     now = time.gmtime()
-    loud = os.environ.get("GITHUB_EVENT_NAME") != "schedule" or (now.tm_hour % 12 == 0 and now.tm_min < 20)
+    loud = not AUTO or (now.tm_hour % 12 == 0 and now.tm_min < 20)
     print(("::error::" if loud else "::warning::") + why)
     sys.exit(1 if loud else 0)
 
@@ -345,6 +347,12 @@ def main():
         print("::notice::还没填钥匙，先等着：仓库的 Settings > Secrets and variables > Actions 里加 AFDIAN_USER_ID 和 AFDIAN_TOKEN。")
         return
     cfg, plans, light_plans, upgrade_plans, least, light_least = config()
+
+    # 付款通知来得比订单列表快的时候，等那笔订单出现（最多等 20 秒左右，等不到就照常更新，下一次再补）
+    for wait in (2, 3, 5, 8):
+        if not JUST_PAID or any(str(o.get("out_trade_no") or "").endswith(JUST_PAID) for o in page(1).get("list") or []):
+            break
+        time.sleep(wait)
 
     orders, n = [], 1
     while True:
