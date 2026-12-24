@@ -1,4 +1,7 @@
 name: 更新赞助名单
+# GitHub 的定时太不准（写 10 分钟，实际隔几个小时），所以每次跑完自己叫下一次：
+# sync 更新名单 -> next 在 wait 这个环境里等 5 分钟（等的时候不占机器）-> 再叫一次。断了的话，下面的定时会重新接上。
+# 要停：仓库 Actions 里把这个流程 Disable。要改间隔：Settings > Environments > wait > Wait timer。
 on:
   schedule:
     - cron: "3-59/10 * * * *"      # 错开整点，那时候 GitHub 最挤
@@ -16,12 +19,13 @@ permissions:
   pages: write
   id-token: write
   actions: write
-concurrency:
-  group: list
-  cancel-in-progress: false
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:          # 一次只更新一个；等着的只留最新的
+      group: list
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -64,3 +68,27 @@ jobs:
             git commit -m "还在运行 $month"
             git push
           fi
+  next:
+    needs: sync
+    if: always()          # 这次没更新成也要叫下一次
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: wait          # 等 5 分钟
+      deployment: false
+    steps:
+      - name: 叫下一次
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 只有最新的一次往下叫，这样永远只有一条线，不会越叫越多
+          newest=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow sync.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [ "$newest" != "$GITHUB_RUN_ID" ]; then
+            echo "后面已经有新的一次了，这条线到这里为止"
+            exit 0
+          fi
+          for i in 1 2 3; do
+            gh workflow run sync.yml --repo "$GITHUB_REPOSITORY" --ref main -f order=auto && exit 0
+            sleep 20
+          done
+          exit 1
